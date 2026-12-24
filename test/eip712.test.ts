@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { hash as hashTypedData, recover, verify, type TypedData } from "../src/eip712.ts";
+import { hash as hashTypedData, recover, sign, verify, type TypedData } from "../src/eip712.ts";
 import { evmRecoverTestVectors, recursiveVector, tip712Vector } from "./fixtures/eip712.ts";
 
 const { mail, hunt } = evmRecoverTestVectors;
@@ -93,25 +93,50 @@ describe("eip712 hash", () => {
 
   it("hashes what TronWeb hashes: TRON addresses without their version byte, and trcToken", () => {
     const { typedData, digest, signature, address } = tip712Vector;
-    expect(hashTypedData(typedData).toHex()).toBe(digest);
+    const chain = "tron";
+    expect(hashTypedData(typedData, { chain }).toHex()).toBe(digest);
     expect(verify(typedData, { signature, address })).toBe(true);
-    expect(recover(typedData, { signature, chain: "tron" }).address).toBe(address);
+    expect(verify(typedData, { signature, address, chain })).toBe(true);
+    expect(recover(typedData, { signature, chain }).address).toBe(address);
+    const privateKey = Uint8Array.fromHex("46".repeat(32));
+    expect(sign(typedData, { privateKey, chain })).toBe(signature);
+    const { to: original } = typedData.message;
     const account = "5cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb";
-    for (const to of [`0x${account}`, `41${account}`, `0x41${account}`]) {
-      const message = { ...typedData.message, to };
-      expect(hashTypedData({ ...typedData, message }).toHex(), to).toBe(digest);
+    const sendTo = (to: string) => ({ ...typedData, message: { ...typedData.message, to } });
+    for (const to of [`0x${account}`, `41${account}`]) {
+      expect(hashTypedData(sendTo(to), { chain }).toHex(), to).toBe(digest);
     }
-    for (const to of [typedData.message.to.replace("T", "t"), `42${account}`, account]) {
-      const message = { ...typedData.message, to };
-      expect(() => hashTypedData({ ...typedData, message }), to).toThrow("message.to must be");
+    for (const to of [original.replace("T", "t"), `42${account}`, account, `0x41${account}`]) {
+      expect(() => hashTypedData(sendTo(to), { chain }), to).toThrow("message.to must be");
     }
+  });
+
+  it("refuses TRON's forms on Ethereum, where MetaMask signs other bytes for them", () => {
+    const address = "TJRabPrwbZy45sbavfcjinPJC18kjpRTv8";
+    const typed = (type: string, value: string): TypedData => ({
+      types: { Pay: [{ name: "to", type }] },
+      primaryType: "Pay",
+      domain: {},
+      message: { to: value },
+    });
+    const signature = `0x${"11".repeat(64)}1b`;
+    const signer = tip712Vector.address;
+    for (const value of [address, "415cbdd86a2fa8dc4bddd8a8f69dba48572eec07fb"]) {
+      expect(() => hashTypedData(typed("address", value))).toThrow("must be a 0x address");
+      const check = { signature, address: recursiveVector.address } as const;
+      expect(() => verify(typed("address", value), check)).toThrow(TypeError);
+      expect(verify(typed("address", value), { signature, address: signer })).toBe(false);
+    }
+    expect(() => hashTypedData(typed("trcToken", "1"))).toThrow('unknown type "trcToken"');
   });
 
   it("ends a recursive struct at null as eth_signTypedData_v4 does", () => {
     const { typedData, signature, address } = recursiveVector;
     expect(verify(typedData, { signature, address })).toBe(true);
     const open = { ...typedData, message: { name: "Jon", mother: { name: "Lyanna" } } };
-    expect(() => hashTypedData(open)).toThrow("message.mother.mother is missing");
+    expect(() => hashTypedData(open)).toThrow(
+      "message.mother.mother is missing; a struct left out is null",
+    );
     expect(() => hashTypedData({ ...typedData, message: { name: null, mother: null } })).toThrow(
       "message.name must be a string",
     );

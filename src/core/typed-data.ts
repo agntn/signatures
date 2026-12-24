@@ -2,6 +2,7 @@ import { keccak256 } from "@agntn/hashes/keccak";
 import { readTronAddress } from "./accounts.ts";
 import { concatBytes, joinBytes } from "./bytes.ts";
 import { utf8 } from "./message.ts";
+import { assertOptions } from "./options.ts";
 
 /** One member of an EIP-712 struct, as `types` lists it. */
 export interface TypedDataField {
@@ -16,6 +17,15 @@ export interface TypedData {
   primaryType: string;
   domain: Readonly<Record<string, unknown>>;
   message: Readonly<Record<string, unknown>>;
+}
+
+/** Whose typed data it is. */
+export interface HashOptions {
+  /**
+   * `tron` follows TIP-712: `T...` addresses, `41` in front of hex ones, and `trcToken`. MetaMask
+   * turns those texts into other bytes, so elsewhere they are refused. Default: ethereum.
+   */
+  readonly chain?: "ethereum" | "tron";
 }
 
 const DOMAIN_TYPE = "EIP712Domain";
@@ -38,8 +48,9 @@ const ARRAY_SUFFIX = /^(.+)\[(\d*)\]$/u;
 const INTEGER_TYPE = /^(u?)int(\d*)$/u;
 const FIXED_BYTES_TYPE = /^bytes(\d+)$/u;
 const HEX_DATA = /^0x(?:[0-9a-f]{2})*$/iu;
-/** An address as Ethereum writes it, or as TRON does in hex, behind its version byte. */
-const ADDRESS = /^(?:0x|(?:0x)?41)([0-9a-f]{40})$/iu;
+const ADDRESS = /^0x([0-9a-f]{40})$/iu;
+/** An address as TRON writes it in hex: behind its version byte and never behind 0x. */
+const TRON_HEX_ADDRESS = /^41([0-9a-f]{40})$/iu;
 const INTEGER_TEXT = /^(-?)(0x[0-9a-f]+|\d+)$/iu;
 
 const WORD = 32;
@@ -47,9 +58,18 @@ const TWO_256 = 1n << 256n;
 
 type Types = Readonly<Record<string, readonly Readonly<TypedDataField>[]>>;
 
-/** A struct by name, with the definitions its fields resolve against. */
-interface StructName {
+/** Writes a value of one atomic type as 32 bytes. */
+type Encoder = (value: unknown, path: string) => Uint8Array;
+
+/** What a field type resolves against: the structs, and the atomic types the chain knows by name. */
+interface Schema {
   readonly types: Types;
+  readonly atoms: Readonly<Record<string, Encoder>>;
+}
+
+/** A struct by name, with the schema its fields resolve against. */
+interface StructName {
+  readonly schema: Schema;
   readonly name: string;
 }
 
@@ -65,9 +85,9 @@ interface IntegerShape {
   readonly bits: bigint;
 }
 
-/** A field's type and place inside the struct definitions, with the structs and arrays above it. */
+/** A field's type and place inside the schema, with the structs and arrays above it. */
 interface FieldIn extends FieldAt {
-  readonly types: Types;
+  readonly schema: Schema;
   readonly depth: number;
 }
 
@@ -132,12 +152,13 @@ function fixedBytesLength(type: string): number | undefined {
 /**
  * Tell the atomic and dynamic types EIP-712 encodes in place from struct names.
  * @param type - Field type without array suffixes
- * @returns {boolean} True for `address`, `bool`, `string`, `bytes`, `bytesN`, integers and TRON's
- * `trcToken`
+ * @param atoms - The types the chain knows by name
+ * @returns {boolean} True for `address`, `bool`, `string`, `bytes`, `bytesN`, integers, and
+ * `trcToken` on TRON
  */
-function isAtomic(type: string): boolean {
+function isAtomic(type: string, atoms: Schema["atoms"]): boolean {
   return (
-    Object.hasOwn(SIMPLE_ENCODERS, type) ||
+    Object.hasOwn(atoms, type) ||
     integerType(type) !== undefined ||
     fixedBytesLength(type) !== undefined
   );
@@ -160,11 +181,11 @@ function isField(value: unknown): value is TypedDataField {
 /**
  * Check one struct's fields, so a typo fails before hashing instead of hashing something else.
  * @param fields - The field list as given
- * @param struct - Struct definitions with the domain resolved, and the struct's name
+ * @param struct - Schema with the domain resolved, and the struct's name
  * @returns {void} Nothing; it throws on the first bad field
  */
 function checkFields(fields: unknown, struct: StructName): void {
-  const { types, name } = struct;
+  const { schema, name } = struct;
   if (!Array.isArray(fields)) throw new TypeError(`Type ${name} must list its fields`);
   const list: readonly unknown[] = fields;
   for (const field of list) {
@@ -177,7 +198,7 @@ function checkFields(fields: unknown, struct: StructName): void {
     const element = baseType(field.type);
     if (
       !TYPE_TEXT.test(field.type) ||
-      (structFields(types, element) === undefined && !isAtomic(element))
+      (structFields(schema.types, element) === undefined && !isAtomic(element, schema.atoms))
     ) {
       throw new TypeError(
         `Field "${field.name}" of ${name} has unknown type ${quoted(field.type, TYPE_TEXT)}`,
@@ -188,13 +209,13 @@ function checkFields(fields: unknown, struct: StructName): void {
 
 /**
  * Check every struct name and field before anything is hashed.
- * @param types - Struct definitions with the domain resolved
+ * @param schema - Schema with the domain resolved
  * @returns {void} Nothing; it throws on the first bad definition
  */
-function checkTypes(types: Types): void {
-  for (const [name, fields] of Object.entries(types)) {
+function checkTypes(schema: Schema): void {
+  for (const [name, fields] of Object.entries(schema.types)) {
     if (!IDENTIFIER.test(name)) throw new TypeError(`Type name ${quoted(name)} is invalid`);
-    checkFields(fields, { types, name });
+    checkFields(fields, { schema, name });
   }
 }
 
@@ -297,39 +318,47 @@ function encodeBool(value: unknown, path: string): Uint8Array {
 }
 
 /**
- * Read an address into its 20-byte account. TIP-712 hashes a TRON address without its version byte.
- * @param value - Address text
- * @returns {Uint8Array | undefined} The account, undefined when the text is no address
- */
-function readAccount(value: string): Uint8Array | undefined {
-  const digits = ADDRESS.exec(value)?.[1];
-  if (digits !== undefined) return Uint8Array.fromHex(digits);
-  try {
-    return readTronAddress(value);
-  } catch {
-    return undefined;
-  }
-}
-
-/**
  * Write a 20-byte address left padded, in any letter case.
  * @param value - Raw value
  * @param path - Field path for the error
  * @returns {Uint8Array} 32 bytes
  */
 function encodeAddress(value: unknown, path: string): Uint8Array {
-  const account = typeof value === "string" ? readAccount(value) : undefined;
-  if (account !== undefined) return concatBytes(new Uint8Array(WORD - account.length), account);
-  throw new TypeError(`${path} must be a 0x address of 20 bytes, or a TRON address`);
+  if (typeof value !== "string" || !ADDRESS.test(value)) {
+    throw new TypeError(`${path} must be a 0x address of 20 bytes`);
+  }
+  return word(BigInt(value));
 }
 
-/** Atomic types whose encoding needs nothing but the value. */
-const SIMPLE_ENCODERS: Readonly<Record<string, (value: unknown, path: string) => Uint8Array>> = {
+/**
+ * Write an address in any form TRON has, without the version byte, as TIP-712 wants it.
+ * @param value - Raw value
+ * @param path - Field path for the error
+ * @returns {Uint8Array} 32 bytes
+ */
+function encodeTronAddress(value: unknown, path: string): Uint8Array {
+  const text = typeof value === "string" ? value : "";
+  const digits = (TRON_HEX_ADDRESS.exec(text) ?? ADDRESS.exec(text))?.[1];
+  if (digits !== undefined) return word(BigInt(`0x${digits}`));
+  try {
+    return word(BigInt(`0x${readTronAddress(text).toHex()}`));
+  } catch {
+    throw new TypeError(`${path} must be a T... address, or its 20 bytes as hex behind 41 or 0x`);
+  }
+}
+
+/** Atomic types known by name, whose encoding needs nothing but the value. */
+const ATOMS: Schema["atoms"] = {
   string: encodeString,
   bytes: (value, path) => keccak256(readHex(value, path)),
   bool: encodeBool,
   address: encodeAddress,
-  /* The TRC-10 token id of TIP-712, which keeps its name in the type string. */
+};
+
+/** The same on TRON, with the id of a TRC-10 token, which keeps its name in the type string. */
+const TRON_ATOMS: Schema["atoms"] = {
+  ...ATOMS,
+  address: encodeTronAddress,
   trcToken: (value, path) =>
     encodeInteger(value, { type: "uint256", signed: false, bits: 256n, path }),
 };
@@ -372,13 +401,13 @@ function encodeInteger(value: unknown, field: FieldAt & IntegerShape): Uint8Arra
 /**
  * Encode one atomic value as the 32 bytes `encodeData` puts in its place.
  * @param value - Raw value
- * @param field - Atomic type and field path for the error
+ * @param field - Atomic type, schema and field path for the error
  * @returns {Uint8Array} 32 bytes
  */
-function encodeAtomic(value: unknown, field: FieldAt): Uint8Array {
-  const { type, path } = field;
-  const simple = Object.hasOwn(SIMPLE_ENCODERS, type) ? SIMPLE_ENCODERS[type] : undefined;
-  if (simple) return simple(value, path);
+function encodeAtomic(value: unknown, field: FieldIn): Uint8Array {
+  const { schema, type, path } = field;
+  const atom = Object.hasOwn(schema.atoms, type) ? schema.atoms[type] : undefined;
+  if (atom) return atom(value, path);
   const length = fixedBytesLength(type);
   if (length !== undefined) return encodeFixedBytes(value, { type, length, path });
   const integer = integerType(type);
@@ -391,12 +420,12 @@ function encodeAtomic(value: unknown, field: FieldAt): Uint8Array {
  * Encode a value of any field type as the 32 bytes its struct hashes. A null struct is 32 zero
  * bytes, as `eth_signTypedData_v4` has it for recursive types.
  * @param value - Raw value
- * @param field - Struct definitions, field type, field path for the error and the structs and
- * arrays above this value as `depth`
+ * @param field - Schema, field type, field path for the error and the structs and arrays above
+ * this value as `depth`
  * @returns {Uint8Array} 32 bytes
  */
 function encodeValue(value: unknown, field: FieldIn): Uint8Array {
-  const { types, type, path, depth } = field;
+  const { schema, type, path, depth } = field;
   if (depth > MAX_DEPTH) throw new RangeError(`${path} nests deeper than ${MAX_DEPTH} levels`);
   const array = ARRAY_SUFFIX.exec(type);
   if (array) {
@@ -409,35 +438,40 @@ function encodeValue(value: unknown, field: FieldIn): Uint8Array {
     return keccak256(
       joinBytes(
         items.map((item, index) =>
-          encodeValue(item, { types, type: element, path: `${path}[${index}]`, depth: depth + 1 }),
+          encodeValue(item, { schema, type: element, path: `${path}[${index}]`, depth: depth + 1 }),
         ),
       ),
     );
   }
-  if (structFields(types, type) !== undefined) {
+  if (structFields(schema.types, type) !== undefined) {
     if (value === null) return new Uint8Array(WORD);
-    return hashStruct(value, { types, type, path, depth: depth + 1 });
+    return hashStruct(value, { schema, type, path, depth: depth + 1 });
   }
-  return encodeAtomic(value, { type, path });
+  return encodeAtomic(value, field);
 }
 
 /**
- * `hashStruct`: keccak256 of the type hash and every field's encoding.
+ * `hashStruct`: keccak256 of the type hash and every field's encoding. A missing field throws, so
+ * a typo never hashes, though MetaMask takes a missing struct for null.
  * @param value - Raw struct value
- * @param field - Struct definitions, the struct name as `type`, field path for the error and the
- * structs and arrays above this value as `depth`
+ * @param field - Schema, the struct name as `type`, field path for the error and the structs and
+ * arrays above this value as `depth`
  * @returns {Uint8Array} 32 bytes
  */
 function hashStruct(value: unknown, field: FieldIn): Uint8Array {
-  const { types, type: name, path, depth } = field;
+  const { schema, type: name, path, depth } = field;
+  const { types } = schema;
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
     throw new TypeError(`${path} must be an object for ${name}`);
   }
   const record: Readonly<Record<string, unknown>> = Object.fromEntries(Object.entries(value));
   const encoded = (structFields(types, name) ?? []).map((field) => {
     const fieldPath = `${path}.${field.name}`;
-    if (!Object.hasOwn(record, field.name)) throw new TypeError(`${fieldPath} is missing`);
-    return encodeValue(record[field.name], { types, type: field.type, path: fieldPath, depth });
+    if (!Object.hasOwn(record, field.name)) {
+      const hint = structFields(types, field.type) ? "; a struct left out is null" : "";
+      throw new TypeError(`${fieldPath} is missing${hint}`);
+    }
+    return encodeValue(record[field.name], { schema, type: field.type, path: fieldPath, depth });
   });
   return keccak256(
     joinBytes([keccak256(new TextEncoder().encode(encodeType(types, name))), ...encoded]),
@@ -475,22 +509,28 @@ function withDomainType(typedData: Readonly<TypedData>): Types {
  * Hash EIP-712 typed data into the digest `eth_signTypedData_v4` signs.
  * A primary type of `EIP712Domain` hashes the domain alone, as MetaMask does.
  * @param typedData - Types, primary type, domain and message
+ * @param options - The chain, where TRON has address forms and a type of its own
  * @returns {Uint8Array} The 32-byte digest
  * @throws {TypeError} When a type is unknown or a value does not fit its type
  * @throws {RangeError} When an integer is out of range or the value nests too deep
  */
-export function hashTypedData(typedData: Readonly<TypedData>): Uint8Array {
+export function hashTypedData(
+  typedData: Readonly<TypedData>,
+  options: HashOptions = {},
+): Uint8Array {
+  assertOptions(options, "hash(typedData, { chain })");
   if (typeof typedData !== "object" || typedData === null) {
     throw new TypeError("Typed data must be an object");
   }
   const types = withDomainType(typedData);
-  checkTypes(types);
+  const schema = { types, atoms: options.chain === "tron" ? TRON_ATOMS : ATOMS };
+  checkTypes(schema);
   const { primaryType } = typedData;
   if (typeof primaryType !== "string" || structFields(types, primaryType) === undefined) {
     throw new TypeError(`Primary type ${quoted(primaryType)} is not one of types`);
   }
   const domain = hashStruct(typedData.domain, {
-    types,
+    schema,
     type: DOMAIN_TYPE,
     path: "domain",
     depth: 0,
@@ -498,7 +538,7 @@ export function hashTypedData(typedData: Readonly<TypedData>): Uint8Array {
   const parts = [Uint8Array.of(0x19, 0x01), domain];
   if (primaryType !== DOMAIN_TYPE) {
     parts.push(
-      hashStruct(typedData.message, { types, type: primaryType, path: "message", depth: 0 }),
+      hashStruct(typedData.message, { schema, type: primaryType, path: "message", depth: 0 }),
     );
   }
   return keccak256(concatBytes(...parts));

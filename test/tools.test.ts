@@ -3,7 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 import { chains } from "../src/index.ts";
 import { callSummaries, signaturesTools } from "../src/tools.ts";
 import { bip322Vectors } from "./fixtures/bip322.ts";
-import { evmRecoverTestVectors } from "./fixtures/eip712.ts";
+import { evmRecoverTestVectors, tip712Vector } from "./fixtures/eip712.ts";
 import {
   KEY,
   KEY_ONE,
@@ -203,6 +203,14 @@ describe("signatures_message_sign and signatures_message_verify", () => {
     expect(await failure(call)).toContain("holds only from lock time 2016 and sequence 2016");
   });
 
+  it("recover the same signer for testnet where an address has one form", async () => {
+    const [message, , signature] = ethereumVectors.messages[1];
+    const args = { chain: "Ethereum", message, signature };
+    const mainnet = await answer("message_recover", args);
+    expect(mainnet).toContain(`Address: ${ethereumVectors.address}`);
+    expect(await answer("message_recover", { ...args, network: "testnet" })).toBe(mainnet);
+  });
+
   it("take an uncompressed public key with 0x in front", async () => {
     const [message, , signature] = ethereumVectors.messages[1];
     const publicKey = `0x${ethereumVectors.publicKey}`;
@@ -340,6 +348,17 @@ describe("signatures_message_recover", () => {
     const signer = { chain: "tron", message: text, signature: tron, address: tronVectors.address };
     expect(await recovered(signer)).toContain("Given address: match");
     expect(await recovered({ ...digest, chain: "tron" })).toMatch(/\nAddress: T\S+$/u);
+  });
+
+  it("reads TIP-712 on tron and refuses its address form on ethereum", async () => {
+    const { typedData, digest, signature, address } = tip712Vector;
+    const args = { typedData: JSON.stringify(typedData), signature };
+    const tron = await recovered({ chain: "tron", ...args, address });
+    expect(tron).toContain(`EIP-712 digest: ${digest}`);
+    expect(tron).toContain(`Address: ${address}`);
+    expect(await failure(recovered({ chain: "ethereum", ...args }))).toContain(
+      'unknown type "trcToken"',
+    );
   });
 
   it("takes exactly one input, blanks not counted", async () => {

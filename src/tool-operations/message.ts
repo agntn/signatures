@@ -284,7 +284,8 @@ function readDigest(input: Exclude<SignedInput, { signed: "message" }>, chain: s
   if (!chains.includes(chain)) {
     throw new TypeError(`${input.signed} takes one of ${chains.join(", ")}`);
   }
-  return input.signed === "digest" ? input.digest : hashTypedData(input.typedData);
+  if (input.signed === "digest") return input.digest;
+  return hashTypedData(input.typedData, { chain: chain === "tron" ? "tron" : "ethereum" });
 }
 
 /** Where a signer is looked up and how it is written. */

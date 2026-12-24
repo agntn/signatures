@@ -4,9 +4,9 @@ import {
   SignatureFormat,
   type RecoverOptions,
   type Signable,
+  type SignOptions,
   type VerifyOptions,
 } from "../core/format.ts";
-import type { SignOptions } from "../core/personal.ts";
 import { parseRecoverable, type Signer } from "../core/recoverable.ts";
 import type { TypedData } from "../core/typed-data.ts";
 
@@ -34,25 +34,25 @@ export class Eip712 extends SignatureFormat {
   }
 
   protected signWith(typedData: Readonly<TypedData>, options: SignOptions): string {
-    return sign(typedData, options);
+    return sign(typedData, { ...options, chain: dialectOf(options.chain) });
   }
 
   protected verifyWith(typedData: Readonly<TypedData>, options: VerifyOptions): boolean {
-    return verify(typedData, { ...options, chain: addressChain(options.chain) });
+    return verify(typedData, { ...options, chain: dialectOf(options.chain) });
   }
 
   protected override recoverWith(typedData: Readonly<TypedData>, options: RecoverOptions): Signer {
     const { signature, chain } = options;
-    return recover(typedData, { signature, chain: addressChain(chain) });
+    return recover(typedData, { signature, chain: dialectOf(chain) });
   }
 }
 
 /**
- * Tells whose address form a chain uses.
+ * Tells whose rules a chain follows, EIP-712 or TIP-712.
  * @param chain - Chain of the format, if the caller named one
- * @returns {"ethereum" | "tron" | undefined} One of the two forms, undefined for no chain
+ * @returns {"ethereum" | "tron" | undefined} One of the two, undefined for no chain
  */
-function addressChain(chain: string | undefined): "ethereum" | "tron" | undefined {
+function dialectOf(chain: string | undefined): "ethereum" | "tron" | undefined {
   if (chain === undefined) return undefined;
   return chain === "tron" ? "tron" : "ethereum";
 }
