@@ -139,7 +139,7 @@ Two of the nine tools sign, seven only read. Whatever a tool gets, the model has
 
 ## 🚫 What this does not do
 
-Mnemonics, wallets and addresses live in [@agntn/keys](https://github.com/agntn/keys). NEAR, Cardano and TON wallets wrap a message before they sign it. Those wrappers aren't read yet, so they come out as a no. A Safe does too, since EIP-1271 takes a node to ask. PGP signing stays with `gpg`.
+Mnemonics, wallets and addresses live in [@agntn/keys](https://github.com/agntn/keys). NEAR, Cardano and TON wallets wrap a message before they sign it. Those wrappers aren't read yet, so you get a no, or an error when it doesn't even look like a signature. A Safe ends the same way, since EIP-1271 takes a node to ask. PGP signing stays with `gpg`.
 
 ## 🧩 Adding a format
 

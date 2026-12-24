@@ -132,7 +132,7 @@ export const messageVerifyTool = defineTool({
   name: "signatures_message_verify",
   title: "Verify Message",
   description:
-    "Verify a message signature against the address or the public key of its signer, exactly one of them. An address is enough on Bitcoin and its forks, ethereum, base, tron, cosmos, xrpl secp256k1, sui, solana, near, stellar, polkadot and monero; aptos, cardano, ton and xrpl ed25519 addresses only hash the key, so they need publicKey. A signature that doesn't read is an error, not a verdict. Checked offline over the bare message: what a NEAR, Cardano or TON wallet wrapped (NEP-413, CIP-8, TON Connect) or a contract wallet approved (EIP-1271) comes out invalid.",
+    "Verify a message signature against the address or the public key of its signer, exactly one of them. An address is enough on Bitcoin and its forks, ethereum, base, tron, cosmos, xrpl secp256k1, sui, solana, implicit near accounts, stellar, polkadot and monero; aptos, cardano, ton and xrpl ed25519 addresses only hash the key and named near accounts don't tell it, so they need publicKey. A signature that doesn't read is an error, not a verdict. Checked offline over the bare message: what a NEAR, Cardano or TON wallet wrapped (NEP-413, CIP-8, TON Connect) or a contract wallet approved (EIP-1271) comes out invalid, or as an error when its shape is another.",
   snippet: "Use to check that an address or a public key signed a message.",
   guidelines: [
     "On bitcoin a BIP322 signature passes here as well, one with time locks aside; signatures_bip322_verify gives the reason and the locks",

@@ -21,7 +21,7 @@ Dependencies point one way. Signatures can use chains, curves, hashes, encodings
 - `verify` takes an address or a public key. `false` means the signer didn't make it. If the answer needs something the caller didn't pass, throw and say what.
 - `assertSignature` refuses text that isn't a signature, and the tools call it first. A cut copy must never read as forged.
 - A setting the format doesn't know throws. Dropping it in silence signs the wrong thing.
-- Ed25519 gets the strict check of RFC 8032. ZIP 215 accepts small order keys, and anybody can sign for those.
+- Ed25519 refuses small order keys. RFC 8032 and ZIP 215 let them through, and anybody can sign for those.
 - No `@noble/*`, no `@scure/*`, no wallet SDK, tests included.
 
 ## Vectors
@@ -33,7 +33,7 @@ Keys in fixtures are public. Never use one that held money.
 ## Tools
 
 - Limits and patterns live in `src/tool-contract.ts`. The schema checks them, then the executor does again, because some hosts skip the schema.
-- An error names the argument and never repeats its value. It may be a key.
+- An error names the argument and never repeats its value. It may be a key. Only chain names and the names inside typed data come back.
 - OMP fills options the model left alone with `""` and `0`. Both have to count as left out.
 - The nonce tools answer with public keys only.
 

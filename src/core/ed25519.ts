@@ -45,8 +45,8 @@ export function signEd25519(message: Uint8Array, privateKey: Uint8Array): Uint8A
 }
 
 /**
- * Checks plain Ed25519 over the raw bytes, by the strict rules of RFC 8032. ZIP 215 takes keys of
- * small order too, and for those anyone can write a signature that holds over every message.
+ * Checks plain Ed25519 over the raw bytes and refuses keys of small order. RFC 8032 and ZIP 215 let
+ * those through, and anyone can write a signature for them that holds over every message.
  * @param signature - 64 bytes, R then S
  * @param check - Message and key
  * @returns {boolean} Whether the key signed it
