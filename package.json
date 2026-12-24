@@ -1,0 +1,189 @@
+{
+  "name": "@agntn/signatures",
+  "version": "0.0.0",
+  "description": "Sign and verify messages in the format each wallet writes: Bitcoin signmessage and BIP322, EIP-191, EIP-712, OpenPGP and the Ed25519 chains",
+  "keywords": [
+    "agent",
+    "bip137",
+    "bip322",
+    "bitcoin",
+    "cosmos",
+    "cryptography",
+    "ecdsa",
+    "ed25519",
+    "eip191",
+    "eip712",
+    "ethereum",
+    "mcp",
+    "message",
+    "monero",
+    "nonce",
+    "openpgp",
+    "polkadot",
+    "secp256k1",
+    "sign",
+    "signature",
+    "signmessage",
+    "solana",
+    "stellar",
+    "sui",
+    "tron",
+    "typescript",
+    "verify"
+  ],
+  "homepage": "https://github.com/agntn/signatures#readme",
+  "bugs": {
+    "url": "https://github.com/agntn/signatures/issues"
+  },
+  "license": "MIT",
+  "author": "oritwoen (https://github.com/oritwoen)",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/agntn/signatures.git"
+  },
+  "bin": {
+    "signatures": "./dist/cli.mjs"
+  },
+  "files": [
+    "dist",
+    "extensions/omp",
+    "extensions/pi"
+  ],
+  "type": "module",
+  "sideEffects": false,
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    },
+    "./adr036": {
+      "types": "./dist/adr036.d.mts",
+      "import": "./dist/adr036.mjs"
+    },
+    "./bip137": {
+      "types": "./dist/bip137.d.mts",
+      "import": "./dist/bip137.mjs"
+    },
+    "./bip322": {
+      "types": "./dist/bip322.d.mts",
+      "import": "./dist/bip322.mjs"
+    },
+    "./ed25519": {
+      "types": "./dist/ed25519.d.mts",
+      "import": "./dist/ed25519.mjs"
+    },
+    "./eip191": {
+      "types": "./dist/eip191.d.mts",
+      "import": "./dist/eip191.mjs"
+    },
+    "./eip712": {
+      "types": "./dist/eip712.d.mts",
+      "import": "./dist/eip712.mjs"
+    },
+    "./monero": {
+      "types": "./dist/monero.d.mts",
+      "import": "./dist/monero.mjs"
+    },
+    "./openpgp": {
+      "types": "./dist/openpgp.d.mts",
+      "import": "./dist/openpgp.mjs"
+    },
+    "./polkadot": {
+      "types": "./dist/polkadot.d.mts",
+      "import": "./dist/polkadot.mjs"
+    },
+    "./secp256k1": {
+      "types": "./dist/secp256k1.d.mts",
+      "import": "./dist/secp256k1.mjs"
+    },
+    "./sep53": {
+      "types": "./dist/sep53.d.mts",
+      "import": "./dist/sep53.mjs"
+    },
+    "./sui": {
+      "types": "./dist/sui.d.mts",
+      "import": "./dist/sui.mjs"
+    },
+    "./tip191": {
+      "types": "./dist/tip191.d.mts",
+      "import": "./dist/tip191.mjs"
+    },
+    "./xrpl": {
+      "types": "./dist/xrpl.d.mts",
+      "import": "./dist/xrpl.mjs"
+    },
+    "./ai": {
+      "types": "./dist/ai.d.mts",
+      "import": "./dist/ai.mjs"
+    },
+    "./mcp": {
+      "types": "./dist/mcp.d.mts",
+      "import": "./dist/mcp.mjs"
+    }
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "obuild",
+    "dev": "obuild --stub",
+    "lint": "pnpm build && vp lint && vp fmt --check",
+    "fmt": "pnpm build && vp lint --fix && vp fmt",
+    "typecheck": "tsc --noEmit --skipLibCheck && pnpm build && tsc -p tsconfig.extensions.json && tsc -p test/tsconfig.json",
+    "test": "vp test run",
+    "test:watch": "vp test watch",
+    "prepack": "pnpm run build"
+  },
+  "dependencies": {
+    "@agntn/curves": "catalog:deps",
+    "@agntn/encodings": "catalog:deps",
+    "@agntn/hashes": "catalog:deps",
+    "@agntn/tools": "catalog:deps",
+    "@modelcontextprotocol/server": "catalog:deps"
+  },
+  "devDependencies": {
+    "@agntn/ox": "catalog:dev",
+    "@earendil-works/pi-coding-agent": "catalog:dev",
+    "@earendil-works/pi-tui": "catalog:dev",
+    "@modelcontextprotocol/client": "catalog:dev",
+    "@oh-my-pi/pi-coding-agent": "catalog:dev",
+    "@types/node": "catalog:dev",
+    "ai": "catalog:dev",
+    "obuild": "catalog:dev",
+    "typescript": "catalog:dev",
+    "vite": "catalog:",
+    "vite-plus": "catalog:"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": ">=0.87.1 <2",
+    "@oh-my-pi/pi-coding-agent": ">=18.4.2 <20",
+    "ai": ">=7.0.0 <8"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    },
+    "@oh-my-pi/pi-coding-agent": {
+      "optional": true
+    },
+    "ai": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=26"
+  },
+  "packageManager": "pnpm@12.29.0",
+  "omp": {
+    "extensions": [
+      "./extensions/omp/signatures.ts"
+    ]
+  },
+  "pi": {
+    "extensions": [
+      "./extensions/pi/signatures.ts"
+    ]
+  }
+}
