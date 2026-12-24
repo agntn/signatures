@@ -210,6 +210,14 @@ describe("recoverKnownNonce", () => {
     }
   });
 
+  it("takes the expected key with one 0x in front, never two", () => {
+    const { asSigned } = knownNonceVectors;
+    const { r, s, z, nonce, publicKey, privateKey } = asSigned;
+    const recovered = (key: string) => recoverKnownNonce({ r, s, z }, { nonce, publicKey: key });
+    expect(recovered(`0x${publicKey}`).map((key) => key.privateKey)).toEqual([privateKey]);
+    expect(() => recovered(`0x0x${publicKey}`)).toThrow("publicKey must be a SEC1 public key");
+  });
+
   it("refuses scalars out of range and malformed hex", () => {
     const order = curve.n.toString(16);
     for (const nonce of ["0", order]) {

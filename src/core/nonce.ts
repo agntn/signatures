@@ -146,7 +146,8 @@ function verifiesEcdsa(key: Uint8Array, numbers: EcdsaSignature): boolean {
  */
 function readExpectedKey(value: unknown, xOnly: boolean): string | undefined {
   if (value === undefined) return undefined;
-  const hex = typeof value === "string" ? value.toLowerCase().replace(/^0x/u, "") : "";
+  const text = typeof value === "string" ? value.toLowerCase() : "";
+  const hex = /^(?:0x)?([0-9a-f]+)$/u.exec(text)?.[1] ?? "";
   try {
     const point = decodePublicKey(xOnly && hex.length === 64 ? `02${hex}` : hex);
     return (xOnly ? point.subarray(1) : point).toHex();
