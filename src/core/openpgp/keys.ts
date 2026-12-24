@@ -36,6 +36,13 @@ export interface Subkey {
   readonly signatures: readonly Signature[];
 }
 
+/** A subkey this module can't read, its version above all. */
+export interface UnreadSubkey {
+  /** Key version, which every signature of it repeats. */
+  readonly version: number;
+  readonly reason: string;
+}
+
 /** A Transferable Public Key, RFC 9580 §10.1, with the signatures each part carries. */
 export interface Certificate {
   readonly primary: PublicKey;
@@ -45,8 +52,8 @@ export interface Certificate {
   /** User Attributes, a photo ID say, which certify the key the same way a user ID does. */
   readonly userAttributes: readonly UserId[];
   readonly subkeys: readonly Subkey[];
-  /** Why each subkey left out of `subkeys` couldn't be read, its version above all. */
-  readonly unread: readonly string[];
+  /** What was left out of `subkeys`. */
+  readonly unread: readonly UnreadSubkey[];
 }
 
 /** Packet tags of Secret Key and Secret Subkey. */
@@ -138,7 +145,7 @@ class CertificateBuilder {
   readonly #userIds: { id: Uint8Array; signatures: Signature[] }[] = [];
   readonly #userAttributes: { id: Uint8Array; signatures: Signature[] }[] = [];
   readonly #subkeys: { key: PublicKey; signatures: Signature[] }[] = [];
-  readonly #unread: string[] = [];
+  readonly #unread: UnreadSubkey[] = [];
   #primary: PublicKey | undefined;
   #target: Signature[] = this.#direct;
   /** Signature packets seen since the last key or user ID, so copies cost one check. */
@@ -182,7 +189,7 @@ class CertificateBuilder {
       this.#subkeys.push({ key, signatures: this.#target });
     } catch (error) {
       if (!(error instanceof RangeError)) throw error;
-      this.#unread.push(error.message);
+      this.#unread.push({ version: body[0] ?? 0, reason: error.message });
     }
   }
 

@@ -75,6 +75,13 @@ describe("OpenPGP key properties", () => {
     });
   });
 
+  it("looks past an expiry of 0, as GnuPG does", () => {
+    const never = direct(0x1f, { created: T, hashed: [expires(0)] });
+    const alice = userId(primary, "alice", { created: T, hashed: [flags(BOTH), expires(50)] });
+    expect(check([never, alice]).warnings).toHaveLength(1);
+    expect(check([never, userId(primary, "alice", signing)]).warnings).toEqual([]);
+  });
+
   it.each([
     ["both marked primary", [marked], [marked]],
     ["none marked primary", [], []],
@@ -152,17 +159,26 @@ describe("OpenPGP subkeys", () => {
     const block = keyBlock(primary, [alice, next, stray, signingSubkey(subkey, 8)]);
     expect(inspect(block)).toMatchObject({ unreadSubkeys: 1, subkeys: [{ bound: true }] });
     expect(verify(signed, { publicKey: block }).state).toBe("valid");
-    expect(() => checkSubkey([next])).toThrow(
-      new RangeError("OpenPGP key version 5 isn't supported"),
-    );
   });
 
-  it("refuses a version 6 subkey under a version 4 key", () => {
+  it("calls a stranger's signature invalid, whatever other version went unread", () => {
+    const v5 = packet(14, join(5, uint(T, 4), 18, uint(0, 4)));
     const point = new Uint8Array(32).fill(7);
     const v6 = packet(14, join(6, uint(T, 4), 27, uint(32, 4), point));
-    expect(check([alice, v6]).state).toBe("valid");
-    expect(() => checkSubkey([v6])).toThrow(
-      new RangeError("An OpenPGP version 4 key can't hold a version 6 subkey"),
+    for (const unread of [v5, v6]) {
+      expect(check([alice, unread]).state).toBe("valid");
+      const { state, reason } = checkSubkey([unread]);
+      expect(state).toBe("invalid");
+      expect(reason).toContain("which this key block doesn't hold");
+    }
+  });
+
+  it("says why it can't tell when a subkey of the signature's version went unread", () => {
+    const [n, e] = [new Uint8Array(1025).fill(0xff), [1, 0, 1]];
+    const huge = join(4, uint(T, 4), 1, uint(1025 * 8, 2), n, uint(17, 2), e);
+    expect(check([alice, packet(14, huge)]).state).toBe("valid");
+    expect(() => checkSubkey([packet(14, huge)])).toThrow(
+      new RangeError("OpenPGP key numbers longer than 8192 bits aren't read"),
     );
   });
 });

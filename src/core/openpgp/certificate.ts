@@ -219,7 +219,8 @@ function stateOf(
   revocation: Signature | undefined,
 ): KeyState {
   const flagged = bindings.find((signature) => signature.keyFlags !== undefined);
-  const timed = bindings.find((signature) => signature.keyExpiresAfter !== undefined);
+  /** GnuPG takes an expiry of 0 as none given, and looks on. */
+  const timed = bindings.find((signature) => (signature.keyExpiresAfter ?? 0) > 0);
   const expiresAfter = timed?.keyExpiresAfter ?? 0;
   const weakHash = weakHashOf(flagged ?? strongFirst(bindings)[0]);
   return {

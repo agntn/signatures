@@ -730,6 +730,19 @@ function verdictsOf(
 }
 
 /**
+ * Why a signature nobody here made may still come from this key: a subkey of its version went
+ * unread. A subkey of another version can't have made it.
+ * @param signatures - The message's signatures
+ * @param certificate - The certificate
+ * @returns {RangeError[]} One error per such subkey
+ */
+function unreadErrors(signatures: readonly Signature[], certificate: Certificate): RangeError[] {
+  return certificate.unread
+    .filter(({ version }) => signatures.some((signature) => signature.version === version))
+    .map(({ reason }) => new RangeError(reason));
+}
+
+/**
  * Verifies a cleartext signed message, with math, identity and warnings as separate answers.
  * @param message - The whole `-----BEGIN PGP SIGNED MESSAGE-----` message
  * @param options - The armored public key, and the fingerprint you expect it to have
@@ -759,8 +772,7 @@ export function verify(
     verdicts.find((verdict) => verdict.state === "inconclusive") ??
     verdicts[0];
   if (best !== undefined) return best;
-  const unread = certificate.unread.map((reason) => new RangeError(reason));
-  const [error] = [...block.errors, ...errors, ...unread];
+  const [error] = [...block.errors, ...errors, ...unreadErrors(block.signatures, certificate)];
   if (error !== undefined) throw error;
   return strangerVerdict(block.signatures, certificate, target);
 }
