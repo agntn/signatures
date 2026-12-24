@@ -52,12 +52,12 @@ export class Bip322 extends SignatureFormat {
     if (options.address === undefined) {
       throw new TypeError("BIP322 signs for an address, so pass address, not publicKey");
     }
-    const { state, reason, lockTime = 0, sequence = 0 } = verify(message, options);
+    const { state, reason, timeLocked, lockTime, sequence } = verify(message, options);
     if (state === "invalid") return false;
     if (state === "inconclusive") {
       throw new TypeError(`BIP322 can't settle this one here: ${reason}`);
     }
-    if (lockTime === 0 && sequence === 0) return true;
+    if (timeLocked !== true) return true;
     throw new TypeError(
       `This BIP322 signature holds only from lock time ${lockTime} and sequence ${sequence}, more than a yes or a no can say; the BIP322 verifier gives the whole verdict`,
     );

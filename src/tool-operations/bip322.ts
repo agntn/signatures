@@ -106,12 +106,12 @@ export function verifyBip322(args: VerifyBip322Arguments): ToolResult<Bip322Veri
   }).trim();
   assertSignature(signature, address);
   const verdict = verify(message, { address, signature });
-  const { state, format, addressType, reason, publicKey, lockTime = 0, sequence = 0 } = verdict;
+  const { state, format, addressType, reason, publicKey, timeLocked } = verdict;
   const head = `Signature is ${state} (${format}, ${addressType})`;
   const lines = [reason === undefined ? head : `${head}: ${reason}`];
   if (publicKey !== undefined) lines.push(`Public key: ${publicKey}`);
-  if (lockTime > 0 || sequence > 0) {
-    lines.push(`Valid from lock time ${lockTime} and sequence ${sequence}`);
+  if (timeLocked === true) {
+    lines.push(`Valid from lock time ${verdict.lockTime} and sequence ${verdict.sequence}`);
   }
   return result(lines, { ...verdict });
 }

@@ -4,6 +4,7 @@ import { hash160 } from "@agntn/hashes/ripemd160";
 import { describe, expect, it } from "vite-plus/test";
 import * as bip137 from "../src/bip137.ts";
 import { sign, verify } from "../src/bip322.ts";
+import { create } from "../src/index.ts";
 import { challengeOf, p2pkhScript, toSign, toSpend } from "../src/core/bip322/challenge.ts";
 import { readPushes } from "../src/core/bip322/script.ts";
 import { tweakPrivateKey } from "../src/core/bip322/taproot.ts";
@@ -212,6 +213,7 @@ describe("bip322 verify", () => {
       publicKey: "02c7f12003196442943d8588e01aee840423cc54fc1521526a3b85c2b0cbd58872",
       lockTime: 0,
       sequence: 0,
+      timeLocked: false,
     });
     expect(verify(`${message}s`, { signature, address })).toMatchObject({
       state: "invalid",
@@ -241,6 +243,35 @@ describe("bip322 verify", () => {
     expect(verify(message, { signature: "pofcHNidP8B", address }).reason).toBe(
       "Proof of funds PSBTs are not read",
     );
+  });
+
+  it.each([
+    [2, 5, 0, true],
+    [2, 0x00400005, 0, true],
+    [0, 0, 800_000, true],
+    [2, 0xfffffffe, 800_000, true],
+    [0, 5, 0, false],
+    [2, 0, 0, false],
+    [2, 0xfffffffd, 0, false],
+    [2, 0xffffffff, 800_000, false],
+  ])("reads version %i, sequence %i and lock time %i as locked: %s", (...fields) => {
+    const [version, sequence, lockTime, timeLocked] = fields;
+    const publicKey = publicKeyOf(privateKey);
+    const { segwit: address } = addresses;
+    const plain = toSign(toSpend("timed", challengeOf(address).script));
+    const [input] = plain.inputs;
+    if (input === undefined) throw new Error("to_sign lost its input");
+    const unsigned = { ...plain, version, lockTime, inputs: [{ ...input, sequence }] };
+    const digest = segwitSighash(unsigned, p2pkhScript(hash160(publicKey)));
+    const der = writeDer(signDigest(digest, privateKey).signature);
+    const witness = [Uint8Array.of(...der, 1), publicKey];
+    const signed = { ...unsigned, inputs: [{ ...input, sequence, witness }] };
+    const signature = `ful${encodeTransaction(signed, true).toBase64()}`;
+    const expected = { state: "valid", lockTime, sequence, timeLocked };
+    expect(verify("timed", { signature, address })).toMatchObject(expected);
+    const generic = () => create("bip322").verify("timed", { signature, address });
+    if (timeLocked) expect(generic).toThrow("holds only from lock time");
+    else expect(generic()).toBe(true);
   });
 
   it("answers inconclusive for a valid spend in a to_sign of version 3", () => {

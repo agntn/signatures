@@ -51,6 +51,8 @@ export interface BIP322Verification {
   readonly lockTime?: number;
   /** `nSequence` of its first input, the age S. */
   readonly sequence?: number;
+  /** Whether T or S holds the spend back. Some values lock nothing, a final sequence say. */
+  readonly timeLocked?: boolean;
 }
 
 /** The signature and the address it should speak for. */
@@ -611,7 +613,31 @@ function checkTransaction(
     publicKey: outcome.publicKey,
     lockTime: transaction.lockTime,
     sequence: transaction.inputs[0]?.sequence ?? 0,
+    timeLocked: isTimeLocked(transaction),
   };
+}
+
+/** `nSequence` of a final input, which switches `nLockTime` off. */
+const FINAL_SEQUENCE = 0xffffffff;
+
+/** From this bit up BIP68 reads no lock out of `nSequence`. */
+const SEQUENCE_DISABLED = 0x80000000;
+
+/** The part of `nSequence` that counts blocks or time. */
+const SEQUENCE_VALUE = 0xffff;
+
+/**
+ * Whether the time fields hold `to_sign` back: `nSequence` by BIP68, so from version 2 on, or
+ * `nLockTime` under an input that isn't final.
+ * @param transaction - `to_sign`
+ * @returns {boolean} True when it is valid only from some time or age on
+ */
+function isTimeLocked(transaction: Readonly<Transaction>): boolean {
+  const { version, lockTime, inputs } = transaction;
+  const sequence = inputs[0]?.sequence ?? 0;
+  const counts = version >= 2 && sequence < SEQUENCE_DISABLED;
+  const aged = counts && (sequence & SEQUENCE_VALUE) !== 0;
+  return aged || (lockTime > 0 && sequence !== FINAL_SEQUENCE);
 }
 
 /**
