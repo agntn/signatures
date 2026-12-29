@@ -145,6 +145,7 @@
   },
   "devDependencies": {
     "@agntn/ox": "catalog:dev",
+    "@agntn/transactions": "catalog:dev",
     "@earendil-works/pi-coding-agent": "catalog:dev",
     "@earendil-works/pi-tui": "catalog:dev",
     "@modelcontextprotocol/client": "catalog:dev",
@@ -175,7 +176,7 @@
   "engines": {
     "node": ">=26"
   },
-  "packageManager": "pnpm@12.29.0",
+  "packageManager": "pnpm@12.31.0",
   "omp": {
     "extensions": [
       "./extensions/omp/signatures.ts"

@@ -1,4 +1,5 @@
-import { concatBytes } from "../bytes.ts";
+import { branchHash, leafHash, outputKey } from "@agntn/transactions/bitcoin/taproot";
+import { concatBytes, equalBytes } from "../bytes.ts";
 import { readStrictDer } from "../der.ts";
 import { verifyDigest } from "../ecdsa.ts";
 
@@ -8,6 +9,54 @@ const OP_PUSHDATA4 = 0x4e;
 const OP_1NEGATE = 0x4f;
 const OP_1 = 0x51;
 const OP_16 = 0x60;
+
+/** BIP341 counts the annex only after another witness item. */
+const ANNEX_TAG = 0x50;
+
+/** Parity and version, internal key, then up to 128 siblings. */
+const CONTROL = { base: 33, node: 32, nodes: 128 } as const;
+
+export function withoutAnnex(witness: readonly Uint8Array[]): readonly Uint8Array[] {
+  return witness.length >= 2 && witness.at(-1)?.[0] === ANNEX_TAG ? witness.slice(0, -1) : witness;
+}
+
+function merkleRoot(control: Uint8Array, script: Uint8Array): Uint8Array {
+  let node = leafHash(script, (control[0] ?? 0) & 0xfe);
+  for (let offset = CONTROL.base; offset < control.length; offset += CONTROL.node) {
+    node = branchHash(node, control.subarray(offset, offset + CONTROL.node));
+  }
+  return node;
+}
+
+function hasControlLength(control: Uint8Array): boolean {
+  const path = control.length - CONTROL.base;
+  return path >= 0 && path % CONTROL.node === 0 && path / CONTROL.node <= CONTROL.nodes;
+}
+
+/**
+ * The script commitment needs no interpreter.
+ * @param stack - Witness without the annex
+ * @param program - Output key from the address
+ * @returns {string | undefined} Reason for a mismatch
+ */
+export function scriptPathMismatch(
+  stack: readonly Uint8Array[],
+  program: Uint8Array,
+): string | undefined {
+  const control = stack.at(-1);
+  const script = stack.at(-2);
+  if (control === undefined || script === undefined) {
+    return "Taproot script path needs a script and a control block";
+  }
+  if (!hasControlLength(control)) return "Control block has a length BIP341 does not allow";
+  const output = outputKey(control.subarray(1, CONTROL.base), merkleRoot(control, script));
+  if (output === undefined) return "Control block holds no valid internal key";
+  const parity = (output[0] ?? 0) & 1;
+  if (!equalBytes(output.subarray(1), program) || parity !== ((control[0] ?? 0) & 1)) {
+    return "Control block does not commit to the address";
+  }
+  return undefined;
+}
 
 /** Pushes a scriptSig holds, or why it cannot be read as pushes alone. */
 export type Pushes =

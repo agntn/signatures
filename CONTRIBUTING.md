@@ -37,9 +37,11 @@ Keys in fixtures are public. Never use one that held money.
 - OMP fills options the model left alone with `""` and `0`. Both have to count as left out.
 - The nonce tools answer with public keys only.
 
-## Temporary parts
+## Bitcoin
 
-`src/core/bitcoin-address.ts` stays until `@agntn/chains` reads testnet and writes addresses. The virtual transactions in `src/core/bip322/` stay until `@agntn/transactions` is on npm.
+BIP322 spends a virtual output. It doesn't need a wallet. Keep `@agntn/transactions` in `devDependencies` so obuild packs the Bitcoin code without pulling `@agntn/keys` into every install.
+
+`src/core/bitcoin-address.ts` stays until `@agntn/chains` reads testnet and writes addresses.
 
 ## Releasing
 

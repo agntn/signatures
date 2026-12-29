@@ -1,5 +1,19 @@
 import { hash160 } from "@agntn/hashes/ripemd160";
 import { sha256 } from "@agntn/hashes/sha2";
+import {
+  SIGHASH_ALL,
+  SIGHASH_DEFAULT,
+  decode,
+  decodeWitness,
+  encode,
+  legacySighash,
+  segwitSighash,
+  taprootSighash,
+  txid,
+  type Transaction,
+  type TransactionInput,
+  type TransactionOutput,
+} from "@agntn/transactions/bitcoin";
 import { hash as hashLegacyMessage, recoverHeaderSigner, type HeaderSigner } from "../bip137.ts";
 import type { Payee } from "../bitcoin-address.ts";
 import { equalBytes } from "../bytes.ts";
@@ -14,22 +28,15 @@ import {
   toSpend,
   type Challenge,
 } from "./challenge.ts";
-import { isStrictPublicKey, push, readPushes, splitEcdsa, verifyEcdsa } from "./script.ts";
-import { scriptPathMismatch, withoutAnnex } from "./taproot.ts";
 import {
-  SIGHASH_ALL,
-  SIGHASH_DEFAULT,
-  decodeTransaction,
-  decodeWitness,
-  encodeTransaction,
-  legacySighash,
-  segwitSighash,
-  taprootSighash,
-  transactionId,
-  type Transaction,
-  type TransactionInput,
-  type TransactionOutput,
-} from "./transaction.ts";
+  isStrictPublicKey,
+  push,
+  readPushes,
+  scriptPathMismatch,
+  splitEcdsa,
+  verifyEcdsa,
+  withoutAnnex,
+} from "./script.ts";
 
 /** What a verifier concludes: BIP322's valid, invalid and inconclusive. */
 export type BIP322State = "valid" | "invalid" | "inconclusive";
@@ -116,6 +123,20 @@ function decodeSignature(signature: string, legacyAddress: boolean): Decoded {
 }
 
 /**
+ * A full signature is a transaction. The verdict names it that way; the tools name the signature.
+ * @param bytes - Serialized `to_sign`
+ * @returns {Transaction | string} The transaction or the decoder's refusal
+ */
+function readFull(bytes: Uint8Array): Transaction | string {
+  try {
+    return decode(bytes.toHex());
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return error.message;
+  }
+}
+
+/**
  * Refuses text that holds no BIP322 signature. Without a prefix it has to be a whole witness stack,
  * so a cut `signmessage` signature never passes for one. What a proof of funds holds goes unread.
  * @param signature - Signature text
@@ -130,9 +151,15 @@ export function assertSignature(signature: string, address?: string): void {
     throw new TypeError("BIP322 signature must be smp, ful or pof, then base64");
   }
   const { bytes, format, prefixed } = decoded;
+  if (format === "full") {
+    const transaction = readFull(bytes);
+    if (typeof transaction === "string") {
+      throw new TypeError(transaction.replace(/^Transaction /u, "BIP322 signature "));
+    }
+  }
+  if (format !== "simple") return;
   try {
-    if (format === "simple") decodeWitness(bytes);
-    if (format === "full") decodeTransaction(bytes);
+    decodeWitness(bytes);
   } catch (error) {
     if (!prefixed && isLegacy(bytes)) {
       throw new TypeError(
@@ -140,8 +167,7 @@ export function assertSignature(signature: string, address?: string): void {
         { cause: error },
       );
     }
-    const problem = error instanceof Error ? error.message : "does not decode";
-    throw new TypeError(`BIP322 signature ${problem}`, { cause: error });
+    throw new TypeError(`BIP322 signature ${witnessProblem(error)}`, { cause: error });
   }
 }
 
@@ -188,16 +214,6 @@ function inconclusive(reason: string): Outcome {
 }
 
 /**
- * Names the reason a decoder threw, after the part that failed.
- * @param part - What was being decoded
- * @param error - What the decoder threw
- * @returns {Outcome} An invalid verdict
- */
-function undecodable(part: string, error: unknown): Outcome {
-  return invalid(`${part} ${error instanceof Error ? error.message : "does not decode"}`);
-}
-
-/**
  * Checks an ECDSA signature from a script: `SIGHASH_ALL`, strict DER, low S and the sighash.
  * @param signature - DER signature, then its hash type byte
  * @param check - SEC1 key the script pairs it with and the sighash of the input
@@ -239,7 +255,11 @@ function checkWitnessKeyHash(transaction: Readonly<Transaction>, keyHash: Uint8A
   if (!isStrictPublicKey(publicKey) || !equalBytes(hash160(publicKey), keyHash)) {
     return invalid("Witness key does not hash to the address");
   }
-  const digest = segwitSighash(transaction, p2pkhScript(keyHash));
+  const digest = segwitSighash(transaction, {
+    index: 0,
+    scriptCode: p2pkhScript(keyHash),
+    amount: 0n,
+  });
   return checkEcdsa(signature, { publicKey, digest });
 }
 
@@ -383,7 +403,7 @@ function checkKeyHash(transaction: Readonly<Transaction>, challenge: Readonly<Ch
   if (!isStrictPublicKey(publicKey) || !equalBytes(hash160(publicKey), challenge.program)) {
     return invalid("scriptSig key does not hash to the address");
   }
-  const digest = legacySighash(transaction, challenge.script);
+  const digest = legacySighash(transaction, { index: 0, scriptCode: challenge.script });
   return checkEcdsa(signature, { publicKey, digest });
 }
 
@@ -433,7 +453,11 @@ function checkTaproot(transaction: Readonly<Transaction>, challenge: Readonly<Ch
   if (!(signature instanceof Uint8Array)) return signature;
   const hashType = taprootHashType(signature);
   if (hashType === undefined) return invalid("Signature must use SIGHASH_DEFAULT or SIGHASH_ALL");
-  const digest = taprootSighash(transaction, challenge.script, hashType);
+  const digest = taprootSighash(transaction, {
+    index: 0,
+    spent: [{ value: 0n, script: challenge.script }],
+    hashType,
+  });
   const check = { message: digest, publicKey: challenge.program };
   if (!verifySchnorr(signature.subarray(0, 64), check)) {
     return invalid("Schnorr signature does not verify");
@@ -464,6 +488,14 @@ function checkInput(transaction: Readonly<Transaction>, challenge: Readonly<Chal
 }
 
 /**
+ * @param error - What the witness decoder refused
+ * @returns {string} The part after the signature or witness stack's name
+ */
+function witnessProblem(error: unknown): string {
+  return error instanceof Error ? error.message : "does not decode";
+}
+
+/**
  * Builds `to_sign` from a simple signature. An unprefixed one for P2SH-P2WPKH gets the scriptSig
  * its witness key implies, as signers wrote it before the BIP was final.
  * @param spend - `to_spend`
@@ -482,7 +514,7 @@ function simpleToSign(
   try {
     witness = decodeWitness(bytes);
   } catch (error) {
-    return undecodable("Witness stack", error);
+    return invalid(`Witness stack ${witnessProblem(error)}`);
   }
   const key = witness[1];
   const scriptSig =
@@ -510,21 +542,21 @@ function hasToSignOutput(outputs: readonly TransactionOutput[]): boolean {
 /**
  * Checks that a decoded transaction is the `to_sign` of this `to_spend`.
  * @param transaction - Decoded full signature
- * @param spend - `to_spend`
+ * @param context - `to_spend` and the size of `to_sign`
  * @returns {Outcome | undefined} Why it is not, undefined when it is
  */
 function shapeOutcome(
   transaction: Readonly<Transaction>,
-  spend: Readonly<Transaction>,
+  context: { readonly spend: Readonly<Transaction>; readonly size: number },
 ): Outcome | undefined {
   const [input] = transaction.inputs;
-  if (input === undefined || !equalBytes(input.txid, transactionId(spend)) || input.vout !== 0) {
+  if (input === undefined || !equalBytes(input.txid, txid(context.spend)) || input.vout !== 0) {
     return invalid("Transaction does not spend to_spend of this message and address");
   }
   if (!hasToSignOutput(transaction.outputs)) {
     return invalid("Transaction must have one output paying nothing to OP_RETURN");
   }
-  const broken = contextFreeBreak(transaction);
+  const broken = contextFreeBreak(transaction, context.size);
   if (broken !== undefined) return invalid(broken);
   if (transaction.inputs.length > 1) {
     return inconclusive("Extra inputs need the outputs they spend, as a proof of funds carries");
@@ -539,17 +571,18 @@ const MAX_STRIPPED_SIZE = 1_000_000;
  * Applies the input rules of Core's `CheckTransaction` that need no UTXO; `to_sign` pays one
  * zero output, so the value rules hold already.
  * @param transaction - `to_sign`
+ * @param size - Bytes including witnesses
  * @returns {string | undefined} The broken rule, undefined when all hold
  */
-function contextFreeBreak(transaction: Readonly<Transaction>): string | undefined {
+function contextFreeBreak(transaction: Readonly<Transaction>, size: number): string | undefined {
   const outpoints = transaction.inputs.map((input) => `${input.txid.toHex()}:${input.vout}`);
   if (new Set(outpoints).size !== outpoints.length) return "Transaction spends one output twice";
   const nullPrevout = `${"00".repeat(32)}:${0xffffffff}`;
   if (outpoints.includes(nullPrevout)) return "Transaction spends a null prevout";
-  if (encodeTransaction(transaction, false).length > MAX_STRIPPED_SIZE) {
-    return "Transaction is larger than a block allows";
-  }
-  return undefined;
+  if (size <= MAX_STRIPPED_SIZE) return undefined;
+  const witnessed = transaction.inputs.some((input) => input.witness.length > 0);
+  const stripped = witnessed ? encode(transaction, { witness: false }).length / 2 : size;
+  return stripped > MAX_STRIPPED_SIZE ? "Transaction is larger than a block allows" : undefined;
 }
 
 /**
@@ -559,13 +592,9 @@ function contextFreeBreak(transaction: Readonly<Transaction>): string | undefine
  * @returns {Transaction | Outcome} `to_sign`, or the field that breaks the shape
  */
 function fullToSign(spend: Readonly<Transaction>, bytes: Uint8Array): Transaction | Outcome {
-  let transaction: Transaction;
-  try {
-    transaction = decodeTransaction(bytes);
-  } catch (error) {
-    return undecodable("Transaction", error);
-  }
-  return shapeOutcome(transaction, spend) ?? transaction;
+  const transaction = readFull(bytes);
+  if (typeof transaction === "string") return invalid(transaction);
+  return shapeOutcome(transaction, { spend, size: bytes.length }) ?? transaction;
 }
 
 /**

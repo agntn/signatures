@@ -136,6 +136,14 @@ describe("signatures CLI", () => {
     expect(stranger.stdout).toContain("Identity: mismatch");
   });
 
+  it("reports a cut full signature once in both Bitcoin verifiers", () => {
+    const [{ message: text, address, signature: full }] = bip322Vectors.full;
+    const cut = full.slice(0, 103);
+    const refusal = { code: 1, stderr: "BIP322 signature ends early\n", stdout: "" };
+    expect(run("bip322-verify", address, text, cut)).toEqual(refusal);
+    expect(run("message-verify", "bitcoin", text, cut, `--address=${address}`)).toEqual(refusal);
+  });
+
   it("fails a call it refuses in one line, without the key", () => {
     const wrong = [
       ["message-sign", "florincoin", "m", `--private-key=${KEY}`],
