@@ -1,8 +1,8 @@
+import { txid, type Transaction } from "@agntn/transactions/bitcoin";
 import { readAddress, type Payee } from "../bitcoin-address.ts";
 import { concatBytes } from "../bytes.ts";
 import { messageBytes, type Message } from "../message.ts";
 import { taggedHash } from "../tagged-hash.ts";
-import { transactionId, type Transaction } from "./transaction.ts";
 
 /** The script an address pays to, which a BIP322 signature has to spend. */
 export interface Challenge {
@@ -104,7 +104,7 @@ export function toSign(
   const { scriptSig = new Uint8Array(0), witness = [] } = fields;
   return {
     version: 0,
-    inputs: [{ txid: transactionId(spend), vout: 0, scriptSig, sequence: 0, witness }],
+    inputs: [{ txid: txid(spend), vout: 0, scriptSig, sequence: 0, witness }],
     outputs: [TO_SIGN_OUTPUT],
     lockTime: 0,
   };

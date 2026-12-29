@@ -1,3 +1,14 @@
+import { addScalars, subtractScalars } from "@agntn/curves/secp256k1";
+import {
+  SIGHASH_ALL,
+  SIGHASH_DEFAULT,
+  encode,
+  encodeWitness,
+  legacySighash,
+  segwitSighash,
+  taprootSighash,
+  type Transaction,
+} from "@agntn/transactions/bitcoin";
 import { assertKeyForm, payeeOf, type Payee } from "../bitcoin-address.ts";
 import { concatBytes } from "../bytes.ts";
 import { writeDer } from "../der.ts";
@@ -5,19 +16,9 @@ import { publicKeyOf, signDigest } from "../ecdsa.ts";
 import type { Message } from "../message.ts";
 import { readPrivateKey } from "../options.ts";
 import { signSchnorr } from "../schnorr.ts";
+import { taggedHash } from "../tagged-hash.ts";
 import { outputScript, p2pkhScript, toSign, toSpend } from "./challenge.ts";
 import { push } from "./script.ts";
-import { tweakPrivateKey } from "./taproot.ts";
-import {
-  SIGHASH_ALL,
-  SIGHASH_DEFAULT,
-  encodeTransaction,
-  encodeWitness,
-  legacySighash,
-  segwitSighash,
-  taprootSighash,
-  type Transaction,
-} from "./transaction.ts";
 
 /** Address types `sign` writes a signature for. */
 export type BIP322SigningType = "legacy" | "p2sh" | "segwit" | "taproot";
@@ -43,6 +44,18 @@ interface Signer {
 const SIGN_USAGE = "sign(message, { privateKey, addressType })";
 
 const SIGNING_TYPES: readonly string[] = ["legacy", "p2sh", "segwit", "taproot"];
+
+/**
+ * BIP341 key path without a script tree.
+ * @param privateKey - Internal key bytes
+ * @returns {Uint8Array} Signing key
+ */
+function tweakPrivateKey(privateKey: Uint8Array): Uint8Array {
+  const point = publicKeyOf(privateKey);
+  const secret = point[0] === 2 ? privateKey.toHex() : subtractScalars(0n, privateKey.toHex());
+  const tweak = taggedHash("TapTweak", point.subarray(1)).toHex();
+  return Uint8Array.fromHex(addScalars(secret, tweak));
+}
 
 /**
  * Works out the address a signature is for. Taproot comes with its private key tweaked already.
@@ -88,7 +101,7 @@ function ecdsaSignature(digest: Uint8Array, privateKey: Uint8Array): Uint8Array 
  * @returns {Transaction} The signed `to_sign`
  */
 function signLegacy(spend: Readonly<Transaction>, signer: Readonly<Signer>): Transaction {
-  const digest = legacySighash(toSign(spend), outputScript(signer.payee));
+  const digest = legacySighash(toSign(spend), { index: 0, scriptCode: outputScript(signer.payee) });
   const signature = ecdsaSignature(digest, signer.privateKey);
   return toSign(spend, { scriptSig: concatBytes(push(signature), push(signer.publicKey)) });
 }
@@ -103,7 +116,11 @@ function signWitness(spend: Readonly<Transaction>, signer: Readonly<Signer>): Tr
   const { privateKey, publicKey, payee } = signer;
   const native = payeeOf(publicKey, { chain: "bitcoin", type: "segwit" });
   const scriptSig = payee.type === "p2sh" ? push(outputScript(native)) : new Uint8Array(0);
-  const digest = segwitSighash(toSign(spend), p2pkhScript(native.program));
+  const digest = segwitSighash(toSign(spend), {
+    index: 0,
+    scriptCode: p2pkhScript(native.program),
+    amount: 0n,
+  });
   return toSign(spend, { scriptSig, witness: [ecdsaSignature(digest, privateKey), publicKey] });
 }
 
@@ -114,8 +131,11 @@ function signWitness(spend: Readonly<Transaction>, signer: Readonly<Signer>): Tr
  * @returns {Transaction} The signed `to_sign`
  */
 function signTaproot(spend: Readonly<Transaction>, signer: Readonly<Signer>): Transaction {
-  const script = outputScript(signer.payee);
-  const digest = taprootSighash(toSign(spend), script, SIGHASH_DEFAULT);
+  const digest = taprootSighash(toSign(spend), {
+    index: 0,
+    spent: spend.outputs,
+    hashType: SIGHASH_DEFAULT,
+  });
   return toSign(spend, { witness: [signSchnorr(digest, signer.privateKey)] });
 }
 
@@ -133,11 +153,15 @@ function signTaproot(spend: Readonly<Transaction>, signer: Readonly<Signer>): Tr
 export function sign(message: Message, options: Readonly<BIP322SignOptions>): string {
   const signer = readSigner(options);
   const spend = toSpend(message, outputScript(signer.payee));
-  if (signer.payee.type === "legacy") {
-    return `ful${encodeTransaction(signLegacy(spend, signer), true).toBase64()}`;
-  }
+  const { type } = signer.payee;
   const signed =
-    signer.payee.type === "taproot" ? signTaproot(spend, signer) : signWitness(spend, signer);
-  if (signer.payee.type === "p2sh") return `ful${encodeTransaction(signed, true).toBase64()}`;
+    type === "legacy"
+      ? signLegacy(spend, signer)
+      : type === "taproot"
+        ? signTaproot(spend, signer)
+        : signWitness(spend, signer);
+  if (type === "legacy" || type === "p2sh") {
+    return `ful${Uint8Array.fromHex(encode(signed)).toBase64()}`;
+  }
   return `smp${encodeWitness(signed.inputs[0]?.witness ?? []).toBase64()}`;
 }

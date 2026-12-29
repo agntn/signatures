@@ -1,23 +1,24 @@
 import { base58 } from "@agntn/encodings/base58";
 import { segwit } from "@agntn/encodings/bech32";
 import { hash160 } from "@agntn/hashes/ripemd160";
+import {
+  decode,
+  decodeWitness,
+  encode,
+  encodeWitness,
+  segwitSighash,
+  taprootSighash,
+  txid,
+  type Transaction,
+  type TransactionInput,
+} from "@agntn/transactions/bitcoin";
 import { describe, expect, it } from "vite-plus/test";
 import * as bip137 from "../src/bip137.ts";
 import { sign, verify } from "../src/bip322.ts";
 import { create } from "../src/index.ts";
 import { challengeOf, p2pkhScript, toSign, toSpend } from "../src/core/bip322/challenge.ts";
 import { readPushes } from "../src/core/bip322/script.ts";
-import { tweakPrivateKey } from "../src/core/bip322/taproot.ts";
-import {
-  decodeTransaction,
-  decodeWitness,
-  encodeTransaction,
-  encodeWitness,
-  segwitSighash,
-  taprootSighash,
-  transactionId,
-  type TransactionInput,
-} from "../src/core/bip322/transaction.ts";
+import { readSigner } from "../src/core/bip322/sign.ts";
 import { writeDer } from "../src/core/der.ts";
 import { publicKeyOf, signDigest } from "../src/core/ecdsa.ts";
 import { signSchnorr } from "../src/core/schnorr.ts";
@@ -29,6 +30,9 @@ import { KEY, keyAddresses } from "./fixtures/messages.ts";
 
 const privateKey = Uint8Array.fromHex(KEY);
 const addresses = keyAddresses.bitcoin;
+
+const encoded = (transaction: Readonly<Transaction>): Uint8Array =>
+  Uint8Array.fromHex(encode(transaction));
 
 /* An explorer prints a txid reversed against the bytes an outpoint holds. */
 const displayed = (txid: Uint8Array): string => Uint8Array.from(txid).reverse().toHex();
@@ -50,10 +54,10 @@ const flipLast = (signature: string): string => {
     last[last.length - 1] = (last.at(-1) ?? 0) ^ 1;
     return `smp${encodeWitness(stack).toBase64()}`;
   }
-  const transaction = decodeTransaction(bytes);
+  const transaction = decode(bytes.toHex());
   const last = transaction.inputs[0]?.witness.at(-1) ?? new Uint8Array(0);
   last[last.length - 1] = (last.at(-1) ?? 0) ^ 1;
-  return `ful${encodeTransaction(transaction, true).toBase64()}`;
+  return `ful${encoded(transaction).toBase64()}`;
 };
 
 /* Both files of bip-0322 in bitcoin/bips at 37fa4ad3, as published. */
@@ -102,16 +106,16 @@ describe("bip322 virtual transactions", () => {
       const spend = toSpend(message, challengeOf(address).script);
       const text = new TextEncoder().encode(message);
       expect(taggedHash("BIP0322-signed-message", text).toHex()).toBe(messageHash);
-      expect(displayed(transactionId(spend))).toBe(spendId);
-      expect(displayed(transactionId(toSign(spend)))).toBe(signId);
+      expect(displayed(txid(spend))).toBe(spendId);
+      expect(displayed(txid(toSign(spend)))).toBe(signId);
     },
   );
 
   it("reads back the transaction it writes, witness included", () => {
     const spend = toSpend("round trip", challengeOf(bip322Vectors.unprefixed.address).script);
     const signed = toSign(spend, { witness: [Uint8Array.of(1, 2), new Uint8Array(0)] });
-    expect(decodeTransaction(encodeTransaction(signed, true))).toEqual(signed);
-    expect(decodeTransaction(encodeTransaction(spend, false))).toEqual(spend);
+    expect(decode(encode(signed))).toEqual(signed);
+    expect(decode(encode(spend, { witness: false }))).toEqual(spend);
   });
 });
 
@@ -158,20 +162,30 @@ describe("bip322 script and transaction reading", () => {
   });
 
   it("refuses transaction bytes that break the encoding", () => {
-    const spend = toSpend("bytes", challengeOf(bip322Vectors.unprefixed.address).script);
-    const bytes = encodeTransaction(toSign(spend, { witness: [Uint8Array.of(1)] }), true);
-    expect(() => decodeTransaction(Uint8Array.of(...bytes, 0))).toThrow("has bytes past its end");
-    expect(() => decodeTransaction(bytes.subarray(0, 20))).toThrow("ends early");
+    const { address } = bip322Vectors.unprefixed;
+    const spend = toSpend("bytes", challengeOf(address).script);
+    const bytes = encoded(toSign(spend, { witness: [Uint8Array.of(1)] }));
     const flagged = Uint8Array.from(bytes);
     flagged[5] = 2;
-    expect(() => decodeTransaction(flagged)).toThrow("has an unknown witness flag");
-    const empty = encodeTransaction(toSign(spend), false);
+    const empty = encoded(toSign(spend));
     const head = empty.subarray(0, 4);
     const marked = Uint8Array.of(...head, 0, 1, ...empty.subarray(4, -4), 0, 0, 0, 0, 0);
-    expect(() => decodeTransaction(marked)).toThrow("has a witness marker without witnesses");
-    expect(() => decodeWitness(Uint8Array.of(0xfd, 1, 0))).toThrow("non-canonical");
-    expect(() => decodeWitness(Uint8Array.of(0, 0))).toThrow("has bytes past its end");
-    expect(() => decodeTransaction(Uint8Array.of(2, 0, 0, 0, 0, 0, 0, 0, 0, 0))).toThrow();
+    for (const [prefix, payload, reason] of [
+      ["ful", Uint8Array.of(...bytes, 0), "Transaction has bytes past its end"],
+      ["ful", bytes.subarray(0, 20), "Transaction ends early"],
+      ["ful", flagged, "Transaction has an unknown witness flag"],
+      ["ful", marked, "Transaction has a witness marker without witnesses"],
+      [
+        "ful",
+        Uint8Array.of(2, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        "Transaction has an unknown witness flag",
+      ],
+      ["smp", Uint8Array.of(0xfd, 1, 0), "Witness stack holds a non-canonical length"],
+      ["smp", Uint8Array.of(0, 0), "Witness stack has bytes past its end"],
+    ] as const) {
+      const signature = `${prefix}${payload.toBase64()}`;
+      expect(verify("bytes", { address, signature })).toMatchObject({ state: "invalid", reason });
+    }
   });
 
   it("refuses a length far past the bytes instead of allocating for it", () => {
@@ -262,11 +276,15 @@ describe("bip322 verify", () => {
     const [input] = plain.inputs;
     if (input === undefined) throw new Error("to_sign lost its input");
     const unsigned = { ...plain, version, lockTime, inputs: [{ ...input, sequence }] };
-    const digest = segwitSighash(unsigned, p2pkhScript(hash160(publicKey)));
+    const digest = segwitSighash(unsigned, {
+      index: 0,
+      amount: 0n,
+      scriptCode: p2pkhScript(hash160(publicKey)),
+    });
     const der = writeDer(signDigest(digest, privateKey).signature);
     const witness = [Uint8Array.of(...der, 1), publicKey];
     const signed = { ...unsigned, inputs: [{ ...input, sequence, witness }] };
-    const signature = `ful${encodeTransaction(signed, true).toBase64()}`;
+    const signature = `ful${encoded(signed).toBase64()}`;
     const expected = { state: "valid", lockTime, sequence, timeLocked };
     expect(verify("timed", { signature, address })).toMatchObject(expected);
     const generic = () => create("bip322").verify("timed", { signature, address });
@@ -278,13 +296,17 @@ describe("bip322 verify", () => {
     const publicKey = publicKeyOf(privateKey);
     const spend = toSpend("v3", challengeOf(addresses.segwit).script);
     const unsigned = { ...toSign(spend), version: 3 };
-    const digest = segwitSighash(unsigned, p2pkhScript(hash160(publicKey)));
+    const digest = segwitSighash(unsigned, {
+      index: 0,
+      amount: 0n,
+      scriptCode: p2pkhScript(hash160(publicKey)),
+    });
     const der = writeDer(signDigest(digest, privateKey).signature);
     const signed = {
       ...toSign(spend, { witness: [Uint8Array.of(...der, 1), publicKey] }),
       version: 3,
     };
-    const signature = `ful${encodeTransaction(signed, true).toBase64()}`;
+    const signature = `ful${encoded(signed).toBase64()}`;
     expect(verify("v3", { signature, address: addresses.segwit })).toMatchObject({
       state: "inconclusive",
       reason: "to_sign version must be 0 or 2",
@@ -301,10 +323,14 @@ describe("bip322 verify", () => {
       const address = base58.encode(Uint8Array.of(5, ...hash160(redeem)), { check: true });
       const spend = toSpend("nested", challengeOf(address).script);
       const scriptSig = Uint8Array.of(redeem.length, ...redeem);
-      const digest = segwitSighash(toSign(spend, { scriptSig }), p2pkhScript(hash160(publicKey)));
+      const digest = segwitSighash(toSign(spend, { scriptSig }), {
+        index: 0,
+        amount: 0n,
+        scriptCode: p2pkhScript(hash160(publicKey)),
+      });
       const der = writeDer(signDigest(digest, privateKey).signature);
       const witness = [Uint8Array.of(...der, 1), publicKey];
-      const signed = encodeTransaction(toSign(spend, { scriptSig, witness }), true);
+      const signed = encoded(toSign(spend, { scriptSig, witness }));
       const signature = `ful${signed.toBase64()}`;
       expect(verify("nested", { signature, address }).state).toBe(state);
     }
@@ -316,10 +342,21 @@ describe("bip322 verify", () => {
     const [first] = only.inputs;
     if (first === undefined) throw new Error("to_sign lost its input");
     const more = Array.from({ length: 150_000 }, (_, index) => ({ ...first, vout: index + 1 }));
-    const signed = encodeTransaction({ ...only, inputs: [first, ...more] }, false);
+    const signed = encoded({ ...only, inputs: [first, ...more] });
     expect(verify("many", { signature: `ful${signed.toBase64()}`, address })).toMatchObject({
       state: "invalid",
       reason: "Transaction is larger than a block allows",
+    });
+  });
+
+  it("leaves witness bytes out of the block size check", () => {
+    const { segwit: address } = addresses;
+    const spend = toSpend("witness", challengeOf(address).script);
+    const signed = toSign(spend, { witness: [new Uint8Array(1_000_000)] });
+    const signature = `ful${encoded(signed).toBase64()}`;
+    expect(verify("witness", { signature, address })).toMatchObject({
+      state: "invalid",
+      reason: "P2WPKH witness must hold a signature and a public key",
     });
   });
 
@@ -354,9 +391,9 @@ describe("bip322 verify", () => {
     const { address, message } = bare;
     const edit = (change: (input: TransactionInput) => TransactionInput): string =>
       rewritten(bare.signature, (bytes) => {
-        const transaction = decodeTransaction(bytes);
+        const transaction = decode(bytes.toHex());
         const inputs = transaction.inputs.map((input) => change(input));
-        return encodeTransaction({ ...transaction, inputs }, true);
+        return encoded({ ...transaction, inputs });
       });
     const nop = edit((input) => ({ ...input, scriptSig: Uint8Array.of(0x61, ...input.scriptSig) }));
     expect(verify(message, { signature: nop, address }).reason).toBe(
@@ -371,7 +408,7 @@ describe("bip322 verify", () => {
   it("reads an unprefixed P2SH-P2WPKH witness as simple, but refuses it under smp", () => {
     const address = addresses.p2sh;
     const nested = sign("nested", { privateKey, addressType: "p2sh" });
-    const full = decodeTransaction(Uint8Array.fromBase64(nested.slice(3)));
+    const full = decode(Uint8Array.fromBase64(nested.slice(3)).toHex());
     const witness = encodeWitness(full.inputs[0]?.witness ?? []).toBase64();
     expect(verify("nested", { signature: witness, address }).state).toBe("valid");
     expect(verify("nested", { signature: `smp${witness}`, address }).reason).toBe(
@@ -388,7 +425,7 @@ describe("bip322 verify", () => {
     const spend = toSpend("wrapped", challengeOf(address).script);
     const scriptSig = Uint8Array.of(redeem.length, ...redeem);
     const signed = toSign(spend, { scriptSig, witness: [Uint8Array.of(1)] });
-    const signature = `ful${encodeTransaction(signed, true).toBase64()}`;
+    const signature = `ful${encoded(signed).toBase64()}`;
     expect(verify("wrapped", { signature, address }).state).toBe(state);
   });
 
@@ -396,11 +433,11 @@ describe("bip322 verify", () => {
     const address = addresses.legacy;
     const withSecond = (message: string, change: Partial<TransactionInput>): string =>
       rewritten(sign(message, { privateKey, addressType: "legacy" }), (bytes) => {
-        const transaction = decodeTransaction(bytes);
+        const transaction = decode(bytes.toHex());
         const [first] = transaction.inputs;
         if (first === undefined) throw new Error("to_sign lost its input");
         const inputs = [first, { ...first, ...change }];
-        return encodeTransaction({ ...transaction, inputs }, true);
+        return encoded({ ...transaction, inputs });
       });
     expect(verify("mine", { signature: withSecond("other", {}), address }).state).toBe("invalid");
     expect(verify("mine", { signature: withSecond("mine", {}), address }).reason).toBe(
@@ -413,9 +450,9 @@ describe("bip322 verify", () => {
   it("refuses a full signature with a second output", () => {
     const full = sign("two outputs", { privateKey, addressType: "legacy" });
     const changed = rewritten(full, (bytes) => {
-      const transaction = decodeTransaction(bytes);
+      const transaction = decode(bytes.toHex());
       const outputs = [...transaction.outputs, ...transaction.outputs];
-      return encodeTransaction({ ...transaction, outputs }, true);
+      return encoded({ ...transaction, outputs });
     });
     expect(verify("two outputs", { signature: changed, address: addresses.legacy }).reason).toBe(
       "Transaction must have one output paying nothing to OP_RETURN",
@@ -506,8 +543,10 @@ describe("bip322 sign", () => {
   it("takes a Taproot signature with an explicit SIGHASH_ALL byte, not with 0x00", () => {
     const address = addresses.taproot;
     const { script } = challengeOf(address);
-    const digest = taprootSighash(toSign(toSpend("all", script)), script, 1);
-    const schnorr = signSchnorr(digest, tweakPrivateKey(privateKey));
+    const spend = toSpend("all", script);
+    const digest = taprootSighash(toSign(spend), { index: 0, spent: spend.outputs, hashType: 1 });
+    const signer = readSigner({ privateKey, addressType: "taproot" });
+    const schnorr = signSchnorr(digest, signer.privateKey);
     const withType = (type: number): string =>
       `smp${encodeWitness([Uint8Array.of(...schnorr, type)]).toBase64()}`;
     expect(verify("all", { signature: withType(1), address }).state).toBe("valid");

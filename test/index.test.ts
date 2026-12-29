@@ -273,6 +273,22 @@ describe("sign, verify and recover by chain", () => {
     ).toThrow('takes no "network" here');
   });
 
+  it("names the cut BIP322 signature and keeps the transaction error as its cause", () => {
+    const [{ message, address, signature }] = bip322Vectors.full;
+    const cut = signature.slice(0, 103);
+    expect(() => create("bip322").assertSignature(cut)).toThrow(
+      expect.objectContaining({
+        name: "TypeError",
+        message: "BIP322 signature ends early",
+        cause: new RangeError("Transaction ends early"),
+      }),
+    );
+    expect(bip322.verify(message, { signature: cut, address })).toMatchObject({
+      state: "invalid",
+      reason: "Transaction ends early",
+    });
+  });
+
   it("throws for a BIP322 signature that holds only from some time on", () => {
     const [timed] = bip322Vectors.full;
     const { message, signature, address } = timed;
