@@ -273,16 +273,18 @@ describe("sign, verify and recover by chain", () => {
     ).toThrow('takes no "network" here');
   });
 
-  it("names the cut BIP322 signature and keeps the transaction error as its cause", () => {
+  it("names a cut full signature once and the transaction in the verdict", () => {
     const [{ message, address, signature }] = bip322Vectors.full;
     const cut = signature.slice(0, 103);
-    expect(() => create("bip322").assertSignature(cut)).toThrow(
-      expect.objectContaining({
-        name: "TypeError",
-        message: "BIP322 signature ends early",
-        cause: new RangeError("Transaction ends early"),
-      }),
-    );
+    let refusal: unknown;
+    try {
+      create("bip322").assertSignature(cut);
+    } catch (error) {
+      refusal = error;
+    }
+    expect(refusal).toBeInstanceOf(TypeError);
+    expect(refusal).toMatchObject({ message: "BIP322 signature ends early" });
+    expect(refusal).not.toHaveProperty("cause");
     expect(bip322.verify(message, { signature: cut, address })).toMatchObject({
       state: "invalid",
       reason: "Transaction ends early",

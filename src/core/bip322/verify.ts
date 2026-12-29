@@ -123,6 +123,20 @@ function decodeSignature(signature: string, legacyAddress: boolean): Decoded {
 }
 
 /**
+ * A full signature is a transaction. The verdict names it that way; the tools name the signature.
+ * @param bytes - Serialized `to_sign`
+ * @returns {Transaction | string} The transaction or the decoder's refusal
+ */
+function readFull(bytes: Uint8Array): Transaction | string {
+  try {
+    return decode(bytes.toHex());
+  } catch (error) {
+    if (!(error instanceof RangeError)) throw error;
+    return error.message;
+  }
+}
+
+/**
  * Refuses text that holds no BIP322 signature. Without a prefix it has to be a whole witness stack,
  * so a cut `signmessage` signature never passes for one. What a proof of funds holds goes unread.
  * @param signature - Signature text
@@ -137,9 +151,15 @@ export function assertSignature(signature: string, address?: string): void {
     throw new TypeError("BIP322 signature must be smp, ful or pof, then base64");
   }
   const { bytes, format, prefixed } = decoded;
+  if (format === "full") {
+    const transaction = readFull(bytes);
+    if (typeof transaction === "string") {
+      throw new TypeError(transaction.replace(/^Transaction /u, "BIP322 signature "));
+    }
+  }
+  if (format !== "simple") return;
   try {
-    if (format === "simple") decodeWitness(bytes);
-    if (format === "full") decode(bytes.toHex());
+    decodeWitness(bytes);
   } catch (error) {
     if (!prefixed && isLegacy(bytes)) {
       throw new TypeError(
@@ -147,10 +167,7 @@ export function assertSignature(signature: string, address?: string): void {
         { cause: error },
       );
     }
-    const problem = error instanceof Error ? error.message : "does not decode";
-    throw new TypeError(`BIP322 signature ${problem.replace(/^Transaction /u, "")}`, {
-      cause: error,
-    });
+    throw new TypeError(`BIP322 signature ${witnessProblem(error)}`, { cause: error });
   }
 }
 
@@ -471,6 +488,14 @@ function checkInput(transaction: Readonly<Transaction>, challenge: Readonly<Chal
 }
 
 /**
+ * @param error - What the witness decoder refused
+ * @returns {string} The part after the signature or witness stack's name
+ */
+function witnessProblem(error: unknown): string {
+  return error instanceof Error ? error.message : "does not decode";
+}
+
+/**
  * Builds `to_sign` from a simple signature. An unprefixed one for P2SH-P2WPKH gets the scriptSig
  * its witness key implies, as signers wrote it before the BIP was final.
  * @param spend - `to_spend`
@@ -489,7 +514,7 @@ function simpleToSign(
   try {
     witness = decodeWitness(bytes);
   } catch (error) {
-    return invalid(`Witness stack ${error instanceof Error ? error.message : "does not decode"}`);
+    return invalid(`Witness stack ${witnessProblem(error)}`);
   }
   const key = witness[1];
   const scriptSig =
@@ -567,12 +592,8 @@ function contextFreeBreak(transaction: Readonly<Transaction>, size: number): str
  * @returns {Transaction | Outcome} `to_sign`, or the field that breaks the shape
  */
 function fullToSign(spend: Readonly<Transaction>, bytes: Uint8Array): Transaction | Outcome {
-  let transaction: Transaction;
-  try {
-    transaction = decode(bytes.toHex());
-  } catch (error) {
-    return invalid(error instanceof Error ? error.message : "Transaction does not decode");
-  }
+  const transaction = readFull(bytes);
+  if (typeof transaction === "string") return invalid(transaction);
   return shapeOutcome(transaction, { spend, size: bytes.length }) ?? transaction;
 }
 
